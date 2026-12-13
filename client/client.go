@@ -70,9 +70,16 @@ func New(baseURL string, opts ...Option) (*Client, error) {
 	return c, nil
 }
 
-// request builds one /v1 request. parts are escaped path segments below /v1.
+// request builds one /v1 request. parts are path segments below /v1, escaped
+// here so an id holding a literal "%2D" (or "/" or " ") reaches the server
+// unchanged instead of being unescaped by JoinPath.
 func (c *Client) request(ctx context.Context, method string, parts []string, q url.Values, headers map[string]string, body any) (*http.Request, error) {
-	u := c.base.JoinPath(append([]string{"v1"}, parts...)...)
+	escaped := make([]string, 0, len(parts)+1)
+	escaped = append(escaped, "v1")
+	for _, p := range parts {
+		escaped = append(escaped, url.PathEscape(p))
+	}
+	u := c.base.JoinPath(escaped...)
 	if q != nil {
 		u.RawQuery = q.Encode()
 	}

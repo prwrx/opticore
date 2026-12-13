@@ -194,6 +194,49 @@ func TestClientRequests(t *testing.T) {
 	}
 }
 
+// TestDeviceIDPathEscaping is the regression test for JoinPath unescaping
+// "%2D" in a device id: the server must see the literal id via PathValue.
+func TestDeviceIDPathEscaping(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/devices/{id}", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.PathValue("id"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data":{"id":"x"}}`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{
+		"00259E-HG8245W5%2D6T-485754438FF933AD",
+		"dev%20space",
+		"dev%2Fslash",
+		"dev/slash",
+	}
+	for _, id := range ids {
+		if _, err := c.GetDevice(context.Background(), id); err != nil {
+			t.Fatalf("GetDevice(%q): %v", id, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != len(ids) {
+		t.Fatalf("server saw %d ids %q, want %q", len(seen), seen, ids)
+	}
+	for i, id := range ids {
+		if seen[i] != id {
+			t.Errorf("server saw id %q, want literal %q", seen[i], id)
+		}
+	}
+}
+
 func TestSummon(t *testing.T) {
 	var body []Task
 	var idem string
