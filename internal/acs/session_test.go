@@ -140,7 +140,13 @@ type fakeCPE struct {
 	params   map[string]string // GPV answers
 	faultSPV *string           // fault code to return on SPV instead of a response
 	faultGPV *string
-	root     string // data model root; "" means InternetGatewayDevice.
+	// faultGPVOnCall faults only the Nth GPV (1-based, 0 = never), for
+	// mid-chunk fault tests. gpvCalls counts GPVs answered so far.
+	faultGPVOnCall int
+	gpvCalls       int
+	faultAdd       *string // fault code to return on AddObject
+	faultDelete    *string // fault code to return on DeleteObject
+	root           string  // data model root; "" means InternetGatewayDevice.
 
 	mu       sync.Mutex
 	sets     [][][3]string
@@ -274,9 +280,14 @@ func (f *fakeCPE) reply(m *cwmp.ACSRequest) string {
 		names := m.Names
 		f.mu.Lock()
 		f.gpvs = append(f.gpvs, names)
+		f.gpvCalls++
+		call := f.gpvCalls
 		f.mu.Unlock()
 		if f.faultGPV != nil {
 			return fault(faultTpl, id, *f.faultGPV)
+		}
+		if f.faultGPVOnCall > 0 && call == f.faultGPVOnCall {
+			return fault(faultTpl, id, "9005")
 		}
 		var b strings.Builder
 		count := 0
@@ -290,6 +301,9 @@ func (f *fakeCPE) reply(m *cwmp.ACSRequest) string {
 		}
 		return envelope(id, fmt.Sprintf(`<cwmp:GetParameterValuesResponse><ParameterList soap-enc:arrayType="cwmp:ParameterValueStruct[%d]">%s</ParameterList></cwmp:GetParameterValuesResponse>`, count, b.String()))
 	case cwmp.ReqAddObject:
+		if f.faultAdd != nil {
+			return fault(faultTpl, id, *f.faultAdd)
+		}
 		f.mu.Lock()
 		f.added++
 		inst := 2 + f.added
@@ -299,6 +313,9 @@ func (f *fakeCPE) reply(m *cwmp.ACSRequest) string {
 		f.mu.Lock()
 		f.deleted = append(f.deleted, m.Path)
 		f.mu.Unlock()
+		if f.faultDelete != nil {
+			return fault(faultTpl, id, *f.faultDelete)
+		}
 		return envelope(id, "<cwmp:DeleteObjectResponse><Status>0</Status></cwmp:DeleteObjectResponse>")
 	case cwmp.ReqReboot:
 		f.mu.Lock()
@@ -1805,5 +1822,308 @@ func TestTR181DeviceRoot(t *testing.T) {
 	}
 	if got := d.SoftwareVersion; got != "V5R020C10S271" {
 		t.Errorf("software version = %q, want the TR-181 DeviceInfo value", got)
+	}
+}
+
+// ---- param-cache purge (object delete/add, GET replace-subtree) ----
+
+const purgeSerial = "48575443BD7589AB"
+const pppPrefix = "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection."
+const wanIPPrefix = "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANIPConnection."
+const connDevPrefix = "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1."
+
+func purgeEnqueue(t *testing.T, h *harness, name string, args any) {
+	t.Helper()
+	b, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.Enqueue(context.Background(), purgeSerial, []store.NewTask{{
+		Name: name, Args: json.RawMessage(b),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func purgeRun(t *testing.T, h *harness, events ...string) {
+	t.Helper()
+	if len(events) == 0 {
+		events = []string{"2 PERIODIC"}
+	}
+	h.sess.inform(purgeSerial, events)
+	h.sess.run()
+}
+
+func purgeParams(t *testing.T, h *harness) map[string]store.Param {
+	t.Helper()
+	d, err := h.st.GetDevice(context.Background(), purgeSerial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d.Params
+}
+
+func seedPPP(t *testing.T, h *harness, extra map[string]string) {
+	t.Helper()
+	h.sess.params = map[string]string{
+		pppPrefix + "1.Enable":                    "true",
+		pppPrefix + "1.Username":                  "ghost",
+		pppPrefix + "2.Enable":                    "true",
+		pppPrefix + "2.Username":                  "keepme",
+		connDevPrefix + "NumberOfEntries":         "2",
+		wanIPPrefix + "1.Enable":                  "true",
+		wanIPPrefix + "1.Username":                "ipuser",
+		"InternetGatewayDevice.DeviceInfo.UpTime": "100",
+	}
+	for k, v := range extra {
+		h.sess.params[k] = v
+	}
+	purgeEnqueue(t, h, "get", map[string]any{"paths": []string{pppPrefix, wanIPPrefix}})
+	purgeRun(t, h)
+	if p := purgeParams(t, h); p[pppPrefix+"1.Username"].Value != "ghost" {
+		t.Fatalf("seed failed, PPP.1.Username = %+v", p[pppPrefix+"1.Username"])
+	}
+}
+
+func bootstrapPurge(t *testing.T, h *harness) {
+	t.Helper()
+	h.sess.inform(purgeSerial, []string{"0 BOOTSTRAP"})
+	h.sess.run() // CR credentials
+}
+
+func TestDeleteObjectPurgesInstanceLeaves(t *testing.T) {
+	h := newHarness(t, nil)
+	bootstrapPurge(t, h)
+	seedPPP(t, h, nil)
+
+	purgeEnqueue(t, h, "delete_object", map[string]any{"path": pppPrefix + "1."})
+	purgeRun(t, h)
+
+	p := purgeParams(t, h)
+	if _, ok := p[pppPrefix+"1.Username"]; ok {
+		t.Error("deleted instance leaf Enable/Username still cached")
+	}
+	if _, ok := p[pppPrefix+"1.Enable"]; ok {
+		t.Error("deleted instance Enable still cached")
+	}
+	if got := p[pppPrefix+"2.Username"].Value; got != "keepme" {
+		t.Errorf("sibling instance leaf = %q, want keepme", got)
+	}
+	if p["InternetGatewayDevice.ManagementServer.PeriodicInformInterval"].Value != "300" {
+		t.Error("inform leaf outside the prefix was purged")
+	}
+	ts, _ := h.st.ListTasks(context.Background(), purgeSerial, 10)
+	found := false
+	for _, x := range ts {
+		if x.Name == "delete_object" && x.Status == "done" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("delete_object task not done: %+v", ts)
+	}
+}
+
+func TestDeleteObjectFaultLeavesCache(t *testing.T) {
+	h := newHarness(t, nil)
+	bootstrapPurge(t, h)
+	seedPPP(t, h, nil)
+
+	code := "9005"
+	h.sess.faultDelete = &code
+	purgeEnqueue(t, h, "delete_object", map[string]any{"path": pppPrefix + "1."})
+	purgeRun(t, h)
+
+	p := purgeParams(t, h)
+	if got := p[pppPrefix+"1.Username"].Value; got != "ghost" {
+		t.Errorf("faulted delete purged: leaf = %q, want ghost intact", got)
+	}
+}
+
+func TestAddObjectReusePurgesPredecessor(t *testing.T) {
+	h := newHarness(t, nil)
+	bootstrapPurge(t, h)
+	seedPPP(t, h, map[string]string{
+		pppPrefix + "3.Enable":   "true",
+		pppPrefix + "3.Username": "predecessor",
+	})
+	// First add in this harness returns instance 3.
+	purgeEnqueue(t, h, "add_object", map[string]any{"path": pppPrefix})
+	purgeRun(t, h)
+
+	p := purgeParams(t, h)
+	if _, ok := p[pppPrefix+"3.Username"]; ok {
+		t.Error("reused instance 3 inherited predecessor leaves")
+	}
+	if _, ok := p[pppPrefix+"3.Enable"]; ok {
+		t.Error("reused instance 3 inherited predecessor Enable")
+	}
+	if p[pppPrefix+"1.Username"].Value != "ghost" {
+		t.Error("add_object purge touched sibling instance 1")
+	}
+}
+
+func TestSubtreeGetPurgesDeletedInstance(t *testing.T) {
+	h := newHarness(t, nil)
+	bootstrapPurge(t, h)
+	seedPPP(t, h, nil)
+
+	// The instance is deleted device-side, out of band: the next parent
+	// GET simply omits it (the live 9005-loop failure).
+	delete(h.sess.params, pppPrefix+"1.Enable")
+	delete(h.sess.params, pppPrefix+"1.Username")
+	h.sess.params[connDevPrefix+"NumberOfEntries"] = "1"
+
+	purgeEnqueue(t, h, "get", map[string]any{"paths": []string{connDevPrefix}})
+	purgeRun(t, h)
+
+	p := purgeParams(t, h)
+	if _, ok := p[pppPrefix+"1.Username"]; ok {
+		t.Error("ghost instance leaf survived a parent GET that omitted it")
+	}
+	if p[pppPrefix+"2.Username"].Value != "keepme" {
+		t.Error("live sibling instance lost by the subtree replace")
+	}
+	if got := p[connDevPrefix+"NumberOfEntries"].Value; got != "1" {
+		t.Errorf("NumberOfEntries = %q, want 1", got)
+	}
+}
+
+func TestChunkedGetFaultDiscardsAccumAndSuccessPurges(t *testing.T) {
+	h := newHarness(t, nil)
+	bootstrapPurge(t, h)
+	seedPPP(t, h, nil)
+
+	// Device-side: instance 1 gone, instance 2 value changed.
+	delete(h.sess.params, pppPrefix+"1.Enable")
+	delete(h.sess.params, pppPrefix+"1.Username")
+	h.sess.params[pppPrefix+"2.Enable"] = "false"
+
+	paths := map[string]any{"paths": []string{
+		pppPrefix,
+		"InternetGatewayDevice.DeviceInfo.UpTime",
+		"InternetGatewayDevice.DeviceInfo.Manufacturer",
+	}}
+	h.sess.params["InternetGatewayDevice.DeviceInfo.Manufacturer"] = "Huawei"
+	// Chunk 1 is the object path alone, chunk 2 the two leaves. Fault
+	// chunk 2: nothing from chunk 1 may reach the cache.
+	h.sess.mu.Lock()
+	h.sess.gpvCalls = 0
+	h.sess.mu.Unlock()
+	h.sess.faultGPVOnCall = 2
+	purgeEnqueue(t, h, "get", paths)
+	purgeRun(t, h)
+
+	p := purgeParams(t, h)
+	if p[pppPrefix+"1.Username"].Value != "ghost" {
+		t.Error("mid-get fault purged or merged chunk 1")
+	}
+	if got := p[pppPrefix+"2.Enable"].Value; got != "true" {
+		t.Errorf("chunk 1 merged despite later fault: Enable = %q, want old true", got)
+	}
+
+	h.sess.faultGPVOnCall = 0
+	purgeEnqueue(t, h, "get", paths)
+	purgeRun(t, h)
+
+	p = purgeParams(t, h)
+	if _, ok := p[pppPrefix+"1.Username"]; ok {
+		t.Error("completed chunked get did not purge the omitted instance")
+	}
+	if got := p[pppPrefix+"2.Enable"].Value; got != "false" {
+		t.Errorf("Enable = %q, want false after completed get", got)
+	}
+	if p["InternetGatewayDevice.DeviceInfo.Manufacturer"].Value != "Huawei" {
+		t.Error("leaf chunk value not cached")
+	}
+}
+
+func TestMultiPathGetPurgeScopedToPrefixes(t *testing.T) {
+	h := newHarness(t, nil)
+	bootstrapPurge(t, h)
+	seedPPP(t, h, nil)
+
+	delete(h.sess.params, pppPrefix+"1.Enable")
+	delete(h.sess.params, pppPrefix+"1.Username")
+
+	// Object path replaces its subtree; the exact-leaf path merges only,
+	// so the unrequested WANIP leaf survives.
+	purgeEnqueue(t, h, "get", map[string]any{"paths": []string{pppPrefix, wanIPPrefix + "1.Enable"}})
+	purgeRun(t, h)
+
+	p := purgeParams(t, h)
+	if _, ok := p[pppPrefix+"1.Username"]; ok {
+		t.Error("omitted instance survived object-path purge")
+	}
+	if got := p[wanIPPrefix+"1.Username"].Value; got != "ipuser" {
+		t.Errorf("leaf outside requested prefixes = %q, want ipuser untouched", got)
+	}
+	if p[wanIPPrefix+"1.Enable"].Value != "true" {
+		t.Error("requested leaf lost")
+	}
+}
+
+func TestRootGetMergeOnlyNoPurge(t *testing.T) {
+	h := newHarness(t, nil)
+	bootstrapPurge(t, h)
+	seedPPP(t, h, nil)
+
+	// Device-side deletion, then a whole-tree read: capped/absent leaves
+	// must not delete cache truth on a root get.
+	delete(h.sess.params, pppPrefix+"1.Enable")
+	delete(h.sess.params, pppPrefix+"1.Username")
+	h.sess.params["InternetGatewayDevice.DeviceInfo.UpTime"] = "200"
+
+	purgeEnqueue(t, h, "get", map[string]any{})
+	purgeRun(t, h)
+
+	p := purgeParams(t, h)
+	if p[pppPrefix+"1.Username"].Value != "ghost" {
+		t.Error("root get purged a leaf; root reads stay merge-only")
+	}
+	if p["InternetGatewayDevice.DeviceInfo.UpTime"].Value != "200" {
+		t.Error("root get did not merge fresh values")
+	}
+	d, err := h.st.GetDevice(context.Background(), purgeSerial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.TreeReadAt == nil {
+		t.Error("tree_read_at not set after root get")
+	}
+}
+
+func TestHookPrefetchPurgesStale(t *testing.T) {
+	prov := httptest.NewServer(client.HookHandler(func(_ context.Context, s hook.Step) ([]hook.Task, error) {
+		return nil, nil
+	}))
+	defer prov.Close()
+
+	h := newHarnessWith(t, nil, func(_ *harness, s *Sessions) {
+		c, err := hook.New(prov.URL, 2*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Hook = c
+		s.HookEvents = []string{"1 BOOT"}
+		s.HookPrefetch = []string{pppPrefix}
+		s.HookTimeout = 10 * time.Second
+	})
+	bootstrapPurge(t, h)
+	seedPPP(t, h, nil)
+
+	delete(h.sess.params, pppPrefix+"1.Enable")
+	delete(h.sess.params, pppPrefix+"1.Username")
+
+	// The BOOT session runs the hook: its prefetch GET replaces the
+	// PPP subtree and purges the ghost.
+	purgeRun(t, h, "1 BOOT")
+
+	p := purgeParams(t, h)
+	if _, ok := p[pppPrefix+"1.Username"]; ok {
+		t.Error("hook prefetch replace did not purge the omitted instance")
+	}
+	if p[pppPrefix+"2.Username"].Value != "keepme" {
+		t.Error("hook prefetch replace lost the live sibling")
 	}
 }

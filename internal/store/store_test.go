@@ -554,3 +554,71 @@ func TestWaitingDiagnosticAndExpiry(t *testing.T) {
 		t.Errorf("ExpireTasks on a running reboot = %d, %v, want 0", n, err)
 	}
 }
+
+// PurgeParams and ReplaceParamsSubtree are the cache-purge writers: removal
+// and merge land in one update, siblings survive.
+func TestPurgeAndReplaceParams(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	in := sampleInform(time.Now().UTC())
+	if _, _, err := s.RecordInform(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	seed := map[string]Param{
+		"InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Enable":   {Value: "true"},
+		"InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username": {Value: "ghost"},
+		"InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.2.Enable":   {Value: "true"},
+	}
+	if err := s.MergeParams(ctx, in.ID, seed); err != nil {
+		t.Fatal(err)
+	}
+	ghost := "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username"
+	if err := s.PurgeParams(ctx, in.ID, []string{ghost}); err != nil {
+		t.Fatal(err)
+	}
+	dev, err := s.GetDevice(ctx, in.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := dev.Params[ghost]; ok {
+		t.Error("purged key still cached")
+	}
+	if dev.Params["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Enable"].Value != "true" {
+		t.Error("sibling leaf lost by purge")
+	}
+	// Replace: purge the whole .1. subtree, merge the fresh .2. leaf values.
+	if err := s.ReplaceParamsSubtree(ctx, in.ID,
+		[]string{"InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Enable"},
+		map[string]Param{
+			"InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.2.Enable": {Value: "false"},
+		}); err != nil {
+		t.Fatal(err)
+	}
+	dev, err = s.GetDevice(ctx, in.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := dev.Params["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Enable"]; ok {
+		t.Error("replaced-away key still cached")
+	}
+	if got := dev.Params["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.2.Enable"].Value; got != "false" {
+		t.Errorf("merged value = %q, want false", got)
+	}
+	// Merge-only replace (no removals) must not null the cache.
+	if err := s.ReplaceParamsSubtree(ctx, in.ID, nil, map[string]Param{"X.Y": {Value: "1"}}); err != nil {
+		t.Fatal(err)
+	}
+	dev, _ = s.GetDevice(ctx, in.ID)
+	if dev.Params["X.Y"].Value != "1" {
+		t.Error("merge-only replace lost the new key")
+	}
+	if dev.Params["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.2.Enable"].Value != "false" {
+		t.Error("merge-only replace nulled existing keys")
+	}
+	if err := s.PurgeParams(ctx, "no-such-device", []string{ghost}); !errors.Is(err, ErrDeviceNotFound) {
+		t.Errorf("purge unknown device err = %v, want ErrDeviceNotFound", err)
+	}
+	if err := s.ReplaceParamsSubtree(ctx, in.ID, nil, nil); err != nil {
+		t.Errorf("empty replace err = %v, want nil", err)
+	}
+}

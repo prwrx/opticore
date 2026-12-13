@@ -206,6 +206,41 @@ func (s *Store) MergeParams(ctx context.Context, deviceID string, params map[str
 	return nil
 }
 
+// PurgeParams removes keys from the device's parameter cache.
+func (s *Store) PurgeParams(ctx context.Context, deviceID string, keys []string) error {
+	return s.ReplaceParamsSubtree(ctx, deviceID, keys, nil)
+}
+
+// ReplaceParamsSubtree atomically removes remove keys from the cache and
+// merges keep into it, in a single UPDATE: there is no purge-then-merge
+// window where a reader sees neither the old nor the new leaves. The
+// caller computes remove (stale keys under the replaced prefixes); keep
+// carries the fresh response, already stamped by the writers that built it.
+func (s *Store) ReplaceParamsSubtree(ctx context.Context, deviceID string, remove []string, keep map[string]Param) error {
+	if len(remove) == 0 && len(keep) == 0 {
+		return nil
+	}
+	if keep == nil {
+		keep = map[string]Param{}
+	}
+	if remove == nil {
+		remove = []string{} // a NULL array would null the whole params object
+	}
+	b, err := json.Marshal(keep)
+	if err != nil {
+		return fmt.Errorf("store: encode params: %w", err)
+	}
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE devices SET params = (params - $2::text[]) || $3::jsonb WHERE id = $1`, deviceID, remove, b)
+	if err != nil {
+		return fmt.Errorf("store: replace params: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrDeviceNotFound
+	}
+	return nil
+}
+
 // MarkTreeRead records that the whole parameter tree was read into the cache.
 func (s *Store) MarkTreeRead(ctx context.Context, deviceID string) error {
 	tag, err := s.pool.Exec(ctx,

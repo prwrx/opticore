@@ -50,6 +50,13 @@ type state struct {
 	got      int // parameters counted across the chunks of one get
 	reloaded bool
 
+	// getAccum accumulates one get's GPV response across chunks; it is
+	// stored only when the final chunk lands (fault or abort discards it).
+	// getPrefixes are the requested subtree prefixes the final store
+	// replaces: cached keys under them that the response omitted are stale.
+	getAccum    map[string]store.Param
+	getPrefixes []string
+
 	crWanted bool
 	crUser   string
 	crPass   string
@@ -456,6 +463,8 @@ func (h *Sessions) plan(st *state, t *store.Task) ([]cwmp.Request, error) {
 			}
 			paths = []string{st.root}
 		}
+		st.getAccum = map[string]store.Param{}
+		st.getPrefixes = objectPrefixes(st, paths)
 		var steps []cwmp.Request
 		for _, chunk := range chunkNames(paths, h.batch()) {
 			steps = append(steps, cwmp.Request{Kind: cwmp.ReqGetParameterValues, Names: chunk, Tag: tag{"task", "get"}})
@@ -544,6 +553,86 @@ func (h *Sessions) plan(st *state, t *store.Task) ([]cwmp.Request, error) {
 	return nil, fmt.Errorf("task %q is not supported yet", t.Name)
 }
 
+// objectPrefixes returns the requested paths whose cached subtree a GET
+// response replaces: partial (trailing-dot) paths and instance/object paths.
+// The root read and exact leaves stay merge-only: a capped root response
+// must not delete cache truth, and a leaf read says nothing about siblings.
+func objectPrefixes(st *state, paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		if p == "." || (st.root != "" && (p == st.root || p == strings.TrimSuffix(st.root, "."))) {
+			continue
+		}
+		if strings.HasSuffix(p, ".") {
+			out = append(out, p)
+			continue
+		}
+		prefix := p + "."
+		if _, leaf := st.dev.Params[p]; leaf {
+			hasChildren := false
+			for k := range st.dev.Params {
+				if strings.HasPrefix(k, prefix) {
+					hasChildren = true
+					break
+				}
+			}
+			if !hasChildren {
+				continue
+			}
+		}
+		out = append(out, prefix)
+	}
+	return out
+}
+
+// staleKeys lists cached keys under prefixes that keep does not carry: the
+// leaves a replace must purge.
+func staleKeys(cached map[string]store.Param, prefixes []string, keep map[string]store.Param) []string {
+	if len(prefixes) == 0 {
+		return nil
+	}
+	var stale []string
+	for k := range cached {
+		if _, ok := keep[k]; ok {
+			continue
+		}
+		for _, pfx := range prefixes {
+			if strings.HasPrefix(k, pfx) {
+				stale = append(stale, k)
+				break
+			}
+		}
+	}
+	return stale
+}
+
+// cacheMerge folds src into the session's in-memory cache copy, so stale
+// computation sees this session's own writes, not only the Inform snapshot.
+func cacheMerge(st *state, src map[string]store.Param) {
+	if st.dev.Params == nil {
+		st.dev.Params = map[string]store.Param{}
+	}
+	for k, v := range src {
+		st.dev.Params[k] = v
+	}
+}
+
+// purgeSubtree removes cached leaves under prefixes (object delete/add).
+func (h *Sessions) purgeSubtree(ctx context.Context, s *cwmp.Session, st *state, prefixes []string) error {
+	keys := staleKeys(st.dev.Params, prefixes, nil)
+	if len(keys) == 0 {
+		return nil
+	}
+	if err := h.Store.PurgeParams(ctx, s.DeviceID, keys); err != nil {
+		return err
+	}
+	for _, k := range keys {
+		delete(st.dev.Params, k)
+	}
+	h.Logger.Printf("debug purge device=%s prefixes=%v keys=%d", s.DeviceID, prefixes, len(keys))
+	return nil
+}
+
 // isRootGet reports whether a get reads the whole tree: no paths, or exactly
 // the device root partial path.
 func isRootGet(st *state, t *store.Task) bool {
@@ -595,13 +684,36 @@ func (h *Sessions) Response(ctx context.Context, s *cwmp.Session, req cwmp.Reque
 	}
 
 	if tg.kind == "hook" {
+		if m.Kind == cwmp.KindFault {
+			return nil // prefetch failed: merge nothing, purge nothing
+		}
 		now := time.Now().UTC()
 		cache := map[string]store.Param{}
 		for _, p := range m.GetParameterValuesResponse.Params {
 			st.hook.values[p.Name] = hook.Param{Value: p.Value, Type: p.Type}
 			cache[p.Name] = store.Param{Value: p.Value, Type: p.Type, UpdatedAt: &now}
 		}
-		return h.Store.MergeParams(ctx, s.DeviceID, cache)
+		// Prefetch paths get the same replace treatment as a get, scoped to
+		// the prefetch prefixes. This is one response, so replace directly.
+		if prefixes := objectPrefixes(st, st.hook.prefetch); len(prefixes) > 0 {
+			stale := staleKeys(st.dev.Params, prefixes, cache)
+			if err := h.Store.ReplaceParamsSubtree(ctx, s.DeviceID, stale, cache); err != nil {
+				return err
+			}
+			for _, k := range stale {
+				delete(st.dev.Params, k)
+			}
+			cacheMerge(st, cache)
+			if len(stale) > 0 {
+				h.Logger.Printf("debug purge device=%s prefixes=%v keys=%d", s.DeviceID, prefixes, len(stale))
+			}
+			return nil
+		}
+		if err := h.Store.MergeParams(ctx, s.DeviceID, cache); err != nil {
+			return err
+		}
+		cacheMerge(st, cache)
+		return nil
 	}
 
 	t := st.cur
@@ -611,6 +723,7 @@ func (h *Sessions) Response(ctx context.Context, s *cwmp.Session, req cwmp.Reque
 	if m.Kind == cwmp.KindFault {
 		st.steps = nil
 		st.cur = nil
+		st.getAccum, st.getPrefixes = nil, nil // mid-get fault: discard, purge nothing
 		if tg.step == "diagget" {
 			st.diag = nil // the read failed; the task fails and frees the slot
 		}
@@ -627,18 +740,41 @@ func (h *Sessions) Response(ctx context.Context, s *cwmp.Session, req cwmp.Reque
 		b, _ := json.Marshal(st.prev)
 		return h.Store.SetTaskPrev(ctx, t.ID, b)
 	case "get":
-		cache := make(map[string]store.Param, len(m.GetParameterValuesResponse.Params))
+		// Accumulate across chunks; nothing is stored until the final
+		// chunk, so a mid-get fault leaves the cache untouched and the
+		// requeued task re-reads from device truth.
+		if st.getAccum == nil {
+			st.getAccum = map[string]store.Param{}
+		}
+		chunk := make(map[string]store.Param, len(m.GetParameterValuesResponse.Params))
 		for _, p := range m.GetParameterValuesResponse.Params {
-			cache[p.Name] = store.Param{Value: p.Value, Type: p.Type, UpdatedAt: &now}
+			chunk[p.Name] = store.Param{Value: p.Value, Type: p.Type, UpdatedAt: &now}
 		}
-		if err := h.Store.MergeParams(ctx, s.DeviceID, cache); err != nil {
-			return err
+		// Count every chunk: len(chunk) alone is only the last response.
+		st.got += len(chunk)
+		for k, v := range chunk {
+			st.getAccum[k] = v
 		}
-		// Count every chunk: len(cache) alone is only the last response.
-		st.got += len(cache)
 		if len(st.steps) > 0 {
 			return nil // more chunks of the same get
 		}
+		accum, prefixes := st.getAccum, st.getPrefixes
+		if len(prefixes) > 0 {
+			stale := staleKeys(st.dev.Params, prefixes, accum)
+			if err := h.Store.ReplaceParamsSubtree(ctx, s.DeviceID, stale, accum); err != nil {
+				return err
+			}
+			for _, k := range stale {
+				delete(st.dev.Params, k)
+			}
+			if len(stale) > 0 {
+				h.Logger.Printf("debug purge device=%s prefixes=%v keys=%d", s.DeviceID, prefixes, len(stale))
+			}
+		} else if err := h.Store.MergeParams(ctx, s.DeviceID, accum); err != nil {
+			return err
+		}
+		cacheMerge(st, accum)
+		st.getAccum, st.getPrefixes = nil, nil
 		if isRootGet(st, t) {
 			// The cache now holds the whole tree; no automatic read next session.
 			if err := h.Store.MarkTreeRead(ctx, s.DeviceID); err != nil {
@@ -657,6 +793,7 @@ func (h *Sessions) Response(ctx context.Context, s *cwmp.Session, req cwmp.Reque
 		if err := h.Store.MergeParams(ctx, s.DeviceID, cache); err != nil {
 			return err
 		}
+		cacheMerge(st, cache)
 		if status == 1 {
 			if err := h.Store.SetPendingReboot(ctx, s.DeviceID, true); err != nil {
 				return err
@@ -671,15 +808,29 @@ func (h *Sessions) Response(ctx context.Context, s *cwmp.Session, req cwmp.Reque
 			if t.BatchID != nil {
 				st.instance[*t.BatchID] = n
 			}
+			// A reused instance number must not inherit a deleted
+			// predecessor's leaves.
+			created := strings.TrimSuffix(req.Path, ".") + "." + strconv.Itoa(n) + "."
+			if err := h.purgeSubtree(ctx, s, st, []string{created}); err != nil {
+				return err
+			}
 		} else {
-			res["status"] = m.DeleteObjectResponse.Status
+			status := m.DeleteObjectResponse.Status
+			res["status"] = status
+			if status == 0 {
+				if err := h.purgeSubtree(ctx, s, st, []string{strings.TrimSuffix(req.Path, ".") + "."}); err != nil {
+					return err
+				}
+			}
 		}
 		return h.done(ctx, s, t, res)
 	case "diagset":
 		// Cache what was written, as a set does, so the tree shows the request.
-		if err := h.Store.MergeParams(ctx, s.DeviceID, paramCache(req.Values, now)); err != nil {
+		pc := paramCache(req.Values, now)
+		if err := h.Store.MergeParams(ctx, s.DeviceID, pc); err != nil {
 			return err
 		}
+		cacheMerge(st, pc)
 		b, _ := json.Marshal(map[string]any{"phase": "requested"})
 		if err := h.Store.SetTaskResult(ctx, t.ID, b); err != nil {
 			return err
@@ -694,9 +845,11 @@ func (h *Sessions) Response(ctx context.Context, s *cwmp.Session, req cwmp.Reque
 		st.diag = nil
 		// The result read refreshes the cached object, so the tree stops
 		// showing "Requested" once the test is over.
-		if err := h.Store.MergeParams(ctx, s.DeviceID, paramCache(m.GetParameterValuesResponse.Params, now)); err != nil {
+		pc := paramCache(m.GetParameterValuesResponse.Params, now)
+		if err := h.Store.MergeParams(ctx, s.DeviceID, pc); err != nil {
 			return err
 		}
+		cacheMerge(st, pc)
 		state, ok, res, err := diagResult(st.root, t.Name, m.GetParameterValuesResponse.Params)
 		if err != nil {
 			return h.fail(ctx, s, t, 0, err.Error())
