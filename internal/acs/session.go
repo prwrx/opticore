@@ -15,10 +15,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/prawirdani/opticore/client"
-	"github.com/prawirdani/opticore/internal/cwmp"
-	"github.com/prawirdani/opticore/internal/hook"
-	"github.com/prawirdani/opticore/internal/store"
+	"github.com/prwrx/opticore/client"
+	"github.com/prwrx/opticore/internal/cwmp"
+	"github.com/prwrx/opticore/internal/hook"
+	"github.com/prwrx/opticore/internal/store"
 )
 
 // Sessions implements cwmp.Handler on top of the task queue.

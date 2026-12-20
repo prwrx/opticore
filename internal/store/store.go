@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
-	"github.com/prawirdani/opticore/migrations"
+	"github.com/prwrx/opticore/migrations"
 )
 
 // leaderLockKey is a constant advisory-lock key ("opticore" in ASCII).

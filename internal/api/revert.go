@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/prawirdani/opticore/internal/acs"
-	"github.com/prawirdani/opticore/internal/store"
+	"github.com/prwrx/opticore/internal/acs"
+	"github.com/prwrx/opticore/internal/store"
 )
 
 // revertTask queues one revert set for a done set task. The response shape and

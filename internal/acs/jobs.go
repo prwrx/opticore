@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/prawirdani/opticore/internal/store"
+	"github.com/prwrx/opticore/internal/store"
 )
 
 // CreateJob validates and stores the task template, then expands the selector

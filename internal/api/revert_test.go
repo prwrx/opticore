@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prawirdani/opticore/internal/acs"
-	"github.com/prawirdani/opticore/internal/store"
+	"github.com/prwrx/opticore/internal/acs"
+	"github.com/prwrx/opticore/internal/store"
 )
 
 // doneSet creates a finished set task with prev through the service, so the

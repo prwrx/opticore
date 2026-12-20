@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/prawirdani/opticore/internal/store"
+	"github.com/prwrx/opticore/internal/store"
 )
 
 // taskStatuses is the operator-facing cycle for `s`; the store also has

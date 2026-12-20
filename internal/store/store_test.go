@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/prawirdani/opticore/migrations"
+	"github.com/prwrx/opticore/migrations"
 )
 
 var testDSN string // schema-scoped DSN; empty when integration tests are skipped

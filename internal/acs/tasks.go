@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/prawirdani/opticore/internal/store"
-	"github.com/prawirdani/opticore/internal/wake"
+	"github.com/prwrx/opticore/internal/store"
+	"github.com/prwrx/opticore/internal/wake"
 )
 
 // SetArgs is the args of a set task: [[path, value, type], ...].

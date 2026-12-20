@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/prawirdani/opticore/internal/acs"
-	"github.com/prawirdani/opticore/internal/store"
+	"github.com/prwrx/opticore/internal/acs"
+	"github.com/prwrx/opticore/internal/store"
 )
 
 var taskNames = map[string]bool{

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/prawirdani/opticore/internal/cwmp"
+	"github.com/prwrx/opticore/internal/cwmp"
 )
 
 // A CPE runs one diagnostic at a time and reports every one of them with the

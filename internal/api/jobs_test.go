@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prawirdani/opticore/internal/store"
+	"github.com/prwrx/opticore/internal/store"
 )
 
 func TestJobsAPI(t *testing.T) {

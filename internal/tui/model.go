@@ -8,7 +8,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/prawirdani/opticore/internal/store"
+	"github.com/prwrx/opticore/internal/store"
 )
 
 type screen int

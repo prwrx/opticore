@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prawirdani/opticore/client"
+	"github.com/prwrx/opticore/client"
 )
 
 // The hook POST carries no credentials and no Authorization header.

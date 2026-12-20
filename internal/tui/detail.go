@@ -9,7 +9,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/prawirdani/opticore/internal/store"
+	"github.com/prwrx/opticore/internal/store"
 )
 
 // paramRow is one rendered line of the lazy parameter tree. An object row

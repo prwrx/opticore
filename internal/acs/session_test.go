@@ -19,12 +19,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/prawirdani/opticore/client"
-	"github.com/prawirdani/opticore/internal/config"
-	"github.com/prawirdani/opticore/internal/cwmp"
-	"github.com/prawirdani/opticore/internal/hook"
-	"github.com/prawirdani/opticore/internal/store"
-	"github.com/prawirdani/opticore/internal/wake"
+	"github.com/prwrx/opticore/client"
+	"github.com/prwrx/opticore/internal/config"
+	"github.com/prwrx/opticore/internal/cwmp"
+	"github.com/prwrx/opticore/internal/hook"
+	"github.com/prwrx/opticore/internal/store"
+	"github.com/prwrx/opticore/internal/wake"
 )
 
 var testDSN string

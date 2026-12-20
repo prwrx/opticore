@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prawirdani/opticore/client"
+	"github.com/prwrx/opticore/client"
 )
 
 // The SDK builders must survive the real validator, not just the pure JSON

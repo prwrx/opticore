@@ -62,9 +62,9 @@ Each release carries static binaries for `linux`, `darwin` and `windows`, on
 `amd64` and `arm64`, plus `checksums.txt`:
 
 ```sh
-ver=v0.4.0   # the release you want
-curl -LO "https://github.com/prawirdani/opticore/releases/download/$ver/opticore_${ver}_linux_amd64"
-curl -LO "https://github.com/prawirdani/opticore/releases/download/$ver/checksums.txt"
+ver=v0.5.0   # the release you want
+curl -LO "https://github.com/prwrx/opticore/releases/download/$ver/opticore_${ver}_linux_amd64"
+curl -LO "https://github.com/prwrx/opticore/releases/download/$ver/checksums.txt"
 sha256sum -c checksums.txt --ignore-missing
 chmod +x "opticore_${ver}_linux_amd64"
 sudo mv "opticore_${ver}_linux_amd64" /usr/local/bin/opticore
@@ -77,7 +77,7 @@ embedded.
 ### From source
 
 ```sh
-git clone https://github.com/prawirdani/opticore
+git clone https://github.com/prwrx/opticore
 cd opticore
 make build            # bin/opticore, version from git describe
 ./bin/opticore version
@@ -90,7 +90,7 @@ Go 1.26 or newer is the only build dependency.
 ```sh
 docker run --rm -p 7547:7547 -p 8081:8081 \
   -e OPTICORE_DB_DSN='postgres://user:pass@db:5432/opticore?sslmode=disable' \
-  ghcr.io/prawirdani/opticore:latest
+  ghcr.io/prwrx/opticore:latest
 ```
 
 The image is distroless and runs as non-root, with `serve` as the command, so
@@ -369,21 +369,21 @@ the API queues.
 
 ## Go client
 
-`github.com/prawirdani/opticore/client` is a thin, standard-library-only
+`github.com/prwrx/opticore/client` is a thin, standard-library-only
 client for the HTTP API and the hook. It adds no logic of its own: every call
 is one request, and everything Opticore decides is decided by the daemon.
 
 ### Install
 
 ```sh
-go get github.com/prawirdani/opticore@v0.4.0
+go get github.com/prwrx/opticore@v0.5.0
 ```
 
 The module is versioned with the daemon. Point `go get` at the release the
 daemon runs, and import:
 
 ```go
-import "github.com/prawirdani/opticore/client"
+import "github.com/prwrx/opticore/client"
 ```
 
 It needs Go 1.26 or newer and pulls in no other module.

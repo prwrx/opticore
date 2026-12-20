@@ -1,4 +1,4 @@
-module github.com/prawirdani/opticore
+module github.com/prwrx/opticore
 
 go 1.26.5
 

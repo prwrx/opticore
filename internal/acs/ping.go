@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/prawirdani/opticore/internal/cwmp"
+	"github.com/prwrx/opticore/internal/cwmp"
 )
 
 // PingArgs is the args of a ping task.

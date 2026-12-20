@@ -18,14 +18,14 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/prawirdani/opticore/internal/acs"
-	"github.com/prawirdani/opticore/internal/api"
-	"github.com/prawirdani/opticore/internal/config"
-	"github.com/prawirdani/opticore/internal/cwmp"
-	"github.com/prawirdani/opticore/internal/hook"
-	"github.com/prawirdani/opticore/internal/store"
-	"github.com/prawirdani/opticore/internal/tui"
-	"github.com/prawirdani/opticore/internal/wake"
+	"github.com/prwrx/opticore/internal/acs"
+	"github.com/prwrx/opticore/internal/api"
+	"github.com/prwrx/opticore/internal/config"
+	"github.com/prwrx/opticore/internal/cwmp"
+	"github.com/prwrx/opticore/internal/hook"
+	"github.com/prwrx/opticore/internal/store"
+	"github.com/prwrx/opticore/internal/tui"
+	"github.com/prwrx/opticore/internal/wake"
 )
 
 // version is set at build time: -ldflags "-X main.version=v1.2.3".

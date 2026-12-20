@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/prawirdani/opticore/client"
+	"github.com/prwrx/opticore/client"
 )
 
 // The provisioner-side wire types live in the public client package so a Go

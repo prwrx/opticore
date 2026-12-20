@@ -21,8 +21,8 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/prawirdani/opticore/internal/acs"
-	"github.com/prawirdani/opticore/internal/store"
+	"github.com/prwrx/opticore/internal/acs"
+	"github.com/prwrx/opticore/internal/store"
 )
 
 // Server is the /v1 HTTP handler. It is safe for concurrent use.

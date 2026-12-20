@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prawirdani/opticore/internal/cwmp"
+	"github.com/prwrx/opticore/internal/cwmp"
 )
 
 func TestTransferArgsValidation(t *testing.T) {

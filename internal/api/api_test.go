@@ -20,9 +20,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/prawirdani/opticore/internal/acs"
-	"github.com/prawirdani/opticore/internal/store"
-	"github.com/prawirdani/opticore/internal/wake"
+	"github.com/prwrx/opticore/internal/acs"
+	"github.com/prwrx/opticore/internal/store"
+	"github.com/prwrx/opticore/internal/wake"
 )
 
 var testDSN string
